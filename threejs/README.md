@@ -22,3 +22,7 @@ python work/video.py threejs night-train-threejs.mp4 60 149 1
 On a 4-core machine without a graphics card, 90 pictures took about 6 minutes with three `render.js` processes side by side, each given a third of the pictures (`node threejs/render.js 60 89`, and so on). Set `GPU=1` to try a graphics card; that has not been tested.
 
 The export holds only what the camera sees in the chosen range, so export again after changing it. Frames 60 to 149 are the range that was compared with the Cycles render.
+
+## Sample
+
+`night-train-3s-threejs.mp4` shows frames 60 to 149 drawn with this renderer. 3 s, no sound. Film and scene by Lenny Enderle ([lennystepn-hue/night-train](https://github.com/lennystepn-hue/night-train)).
