@@ -6,3 +6,5 @@ work/*.wav
 work/*.jpg
 *.mp4
 *.npy
+threejs/node_modules/
+.venv/

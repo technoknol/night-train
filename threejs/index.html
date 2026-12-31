@@ -1,0 +1,202 @@
+<!doctype html><body><script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+const W=432,H=540,NL=22;
+const meta=await (await fetch('/scene/scene.json')).json(), bin=await (await fetch('/scene/scene.bin')).arrayBuffer();
+const arr=([o,n])=>new Float32Array(bin,o,n);
+const R=new THREE.WebGLRenderer({antialias:false}); R.setSize(W,H); R.autoClear=false;
+const decal=await new THREE.TextureLoader().loadAsync('/scene/decals.png'); decal.colorSpace=THREE.NoColorSpace; decal.anisotropy=8;
+const U={uLP:{value:[...Array(NL)].map(()=>new THREE.Vector3())},uLD:{value:[...Array(NL)].map(()=>new THREE.Vector3(0,0,-1))},
+ uLC:{value:[...Array(NL)].map(()=>new THREE.Vector3())},uLK:{value:[...Array(NL)].map(()=>new THREE.Vector2(0,1))},
+ uTail:{value:new THREE.Vector3()},uRefl:{value:null},uMirror:{value:0},uTrain:{value:0},uRes:{value:new THREE.Vector2(W,H)},uDecal:{value:decal},uTime:{value:0}};
+const COMMON=`
+#define NL ${NL}
+uniform vec3 uLP[NL],uLD[NL],uLC[NL],uTail; uniform vec2 uLK[NL];
+float h13(vec3 p){p=fract(p*0.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.0-2.0*f);
+ return mix(mix(mix(h13(i),h13(i+vec3(1,0,0)),f.x),mix(h13(i+vec3(0,1,0)),h13(i+vec3(1,1,0)),f.x),f.y),
+  mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x),mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float fbm(vec3 p){float a=0.5,s=0.0;for(int k=0;k<4;k++){s+=a*n3(p);p=p*2.17+5.3;a*=0.5;}return s/0.9375;}
+float cone(int i,vec3 toP){return smoothstep(uLK[i].x,uLK[i].y,dot(toP,uLD[i]));}
+/* light scattered by the wet air between the eye and t metres along rd */
+vec3 air(vec3 ro,vec3 rd,float t){vec3 s=vec3(0);
+ for(int i=0;i<NL;i++){vec3 q=uLP[i]-ro;float b=dot(q,rd);float h=sqrt(max(dot(q,q)-b*b,0.06));
+  float I=(atan((t-b)/h)+atan(b/h))/h; vec3 cp=ro+rd*clamp(b,0.0,t);
+  s+=uLC[i]*I*(0.12+0.88*cone(i,normalize(cp-uLP[i]+vec3(0,0,-1.5))));}
+ vec3 q=uTail-ro;float b=dot(q,rd);float h=sqrt(max(dot(q,q)-b*b,0.02));
+ s+=vec3(9.0,0.25,0.08)*(atan((t-b)/h)+atan(b/h))/h;
+ return s*vec3(1.0,0.72,0.42)*0.0034/(12.566*3.14159)*0.42;}
+vec3 fogged(vec3 c,vec3 ro,vec3 p){vec3 v=p-ro;float t=length(v);float T=exp(-t*0.0042);
+ return c*T+air(ro,v/t,t)+vec3(0.016,0.010,0.006)*(1.0-T);}
+`;
+const VS=`attribute vec4 iCol; varying vec3 vW,vO; varying vec4 vC; varying float vR;
+void main(){vec4 p=vec4(position,1.0); vO=position; vC=iCol;
+ #ifdef USE_INSTANCING
+ p=instanceMatrix*p; vR=fract(dot(instanceMatrix[3].xyz,vec3(0.137,0.0713,0.291)));
+ #endif
+ vec4 w=modelMatrix*p; vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w;}`;
+const FS=`precision highp float; varying vec3 vW,vO; varying vec4 vC; varying float vR;
+uniform vec3 uCol,uEmit; uniform float uRough,uMetal,uMirror,uTrain,uTime,uLEN; uniform int uKind; uniform sampler2D uRefl,uDecal; uniform vec2 uRes;
+${COMMON}
+void main(){
+ if(uMirror>0.5&&vW.z<0.02) discard;
+ vec3 V=normalize(cameraPosition-vW);
+ vec3 cr=cross(dFdx(vW),dFdy(vW)); vec3 N=dot(cr,cr)>0.0?normalize(cr):V; if(dot(N,V)<0.0)N=-N;
+ vec3 al=uCol; float ro=uRough, me=uMetal, wet=0.0, ao=1.0;
+ if(uKind==1){ /* container paint */
+  vec3 q=vO+vec3(vR*37.0,vR*91.0,vR*13.0);
+  float big=fbm(q*0.7),mid=fbm(q*4.5),st=fbm(q*vec3(16,16,0.8)),fine=n3(q*38.0);
+  al=mix(vC.rgb,mix(vC.rgb,vec3(0.32,0.31,0.29),0.55),smoothstep(0.35,0.72,big)*0.38);
+  float row=floor(vC.a*16.0+0.5); vec2 uv=vec2(vO.y/uLEN*sign(vO.x)+0.5,(15.0-row+vO.z/2.591)/16.0);
+  if(abs(vO.x)>1.1&&uv.x>0.0&&uv.x<1.0&&vO.z>0.0&&vO.z<2.591) al=mix(al,vec3(0.62,0.62,0.59),texture2D(uDecal,uv).r*0.88);
+  al=mix(al,vec3(0.030,0.026,0.022),smoothstep(0.46,0.70,st)*0.62);
+  float rust=clamp(smoothstep(0.58,0.68,mid*0.6+fine*0.4)*smoothstep(0.42,0.62,big)+smoothstep(0.62,0.78,fbm(q*vec3(19,19,0.75)))*smoothstep(0.44,0.66,big)*0.7,0.0,1.0);
+  al=mix(al,mix(vec3(0.028,0.010,0.005),vec3(0.235,0.085,0.026),fine),rust);
+  ro=mix(0.24,0.62,rust); wet=0.5*(1.0-rust);
+  N=normalize(N+vec3(n3(q*1.2)-0.5,n3(q*1.2+9.0)-0.5,n3(q*1.2+17.0)-0.5)*0.10);
+ } else if(uKind==2){ /* stones, concrete */
+  float n=n3(vO*40.0+vR*31.0); al=uCol*(0.6+0.8*n)*(0.7+0.6*vR); ro=0.45;
+ } else if(uKind==3){ /* dirty steel */
+  float a=fbm(vO*3.2),f=n3(vO*45.0); al=mix(vec3(0.016,0.013,0.011),vec3(0.075,0.060,0.048),smoothstep(0.35,0.68,a));
+  al=mix(al,vec3(0.105,0.042,0.018),smoothstep(0.47,0.62,(a+f)*0.5)*0.5); ro=0.42; wet=0.4;
+ }
+ float pud=0.0;
+ if(uKind==4){ /* wet asphalt and track bed */
+  float a=fbm(vec3(vW.xy*0.55,0.0)),f=n3(vec3(vW.xy*38.0,1.0));
+  pud=smoothstep(0.47,0.55,fbm(vec3(vW.xy*vec2(0.5,0.22),3.0)));
+  al=uCol*(0.6+0.8*f)*(0.7+0.6*a)*mix(1.0,0.45,pud); ro=mix(0.45,0.09,pud);
+  N=normalize(vec3((n3(vec3(vW.xy*13.0,2.0))-0.5)*0.22,(n3(vec3(vW.xy*13.0,7.0))-0.5)*0.22,1.0)); N=normalize(mix(N,vec3(0,0,1),pud));
+ }
+ /* the train keeps light and rain off what is under it */
+ if(abs(vW.x)<1.5&&vW.z<1.25&&vW.y>uTrain) ao=mix(0.22,1.0,smoothstep(0.7,1.5,abs(vW.x)));
+ ao*=mix(0.55,1.0,smoothstep(0.0,1.6,vW.z+(uKind==4?1.6:0.0)));
+ vec3 F0=mix(vec3(0.03),al,me), dif=al*(1.0-me);
+ vec3 c=dif*mix(vec3(0.052,0.036,0.024),vec3(0.03,0.033,0.045),N.z*0.5+0.5)*1.4;
+ float nv=max(dot(N,V),0.05), a2=pow(max(ro,0.08),4.0);
+ for(int i=0;i<NL+1;i++){
+  vec3 lp,lc; float k;
+  if(i<NL){lp=uLP[i];lc=uLC[i];}else{lp=uTail;lc=vec3(60.0,1.8,0.6);}
+  vec3 L=lp-vW; float d2=max(dot(L,L),0.3); L*=inversesqrt(d2); k=i<NL?cone(i,-L):1.0;
+  float nl=max(dot(N,L),0.0); if(k*nl<=0.0) continue;
+  vec3 E=lc*k/(12.566*d2);
+  vec3 Hh=normalize(L+V); float nh=max(dot(N,Hh),0.0), t=nh*nh*(a2-1.0)+1.0;
+  vec3 F=F0+(1.0-F0)*pow(clamp(1.0-dot(V,Hh),1e-4,1.0),5.0);
+  float D=a2/(3.14159*t*t);
+  vec3 spec=D*F/(4.0*max(nl,nv)+0.05);
+  if(wet>0.0){float a2w=0.0016,tw=nh*nh*(a2w-1.0)+1.0; spec+=wet*0.04*a2w/(3.14159*tw*tw)/(4.0*max(nl,nv)+0.05);}
+  c+=E*nl*(dif/3.14159+spec);
+ }
+ c*=ao;
+ if(uKind==4&&uMirror<0.5){
+  float t=uTime; vec2 rip=vec2(n3(vec3(vW.xy*9.0,t*5.0))-0.5,n3(vec3(vW.xy*9.0,t*5.0+9.0))-0.5);
+  vec2 uv=gl_FragCoord.xy/uRes+rip*mix(0.025,0.006,pud)+vec2(0.0,(n3(vec3(vW.xy*30.0,0.0))-0.5)*mix(0.05,0.0,pud));
+  vec3 rf=textureLod(uRefl,uv,mix(3.2,0.3,pud)).rgb;
+  float F=0.03+0.97*pow(clamp(1.0-nv,1e-4,1.0),4.0);
+  c=c+rf*clamp(F*mix(1.2,3.2,pud),0.0,0.9);
+ }
+ c+=uEmit;
+ vec3 o_=fogged(c,cameraPosition,vW); if(any(isnan(o_))||any(isinf(o_))) o_=vec3(0); gl_FragColor=vec4(o_,1.0);
+}`;
+function material(name,len){
+ const m=meta.mats[name]||{color:[0.2,0.2,0.2],rough:0.6,metal:0,emit:null};
+ let kind=0,col=m.color.slice(),rough=m.rough,metal=m.metal;
+ if(name.startsWith('paint'))kind=1;
+ else if(/^(stone|concrete)/.test(name)){kind=2;col=name==='stone'?[0.075,0.062,0.05]:[0.16,0.14,0.12];}
+ else if(/^(asphalt|bed)/.test(name)){kind=4;col=name==='asphalt'?[0.028,0.026,0.025]:[0.04,0.03,0.022];}
+ else if(/^(bogie|frame|spring|shoe|buffer|rail(side)?$|crane|post|bol|clip)/.test(name))kind=3;
+ else if(/^(zinc|tread|railtop|alu)/.test(name)){col=[0.22,0.19,0.16];metal=1;rough=0.45;}
+ else if(/^rubber|^hose/.test(name)){col=[0.012,0.012,0.012];rough=0.4;}
+ else if(name==='yellow'||name==='line'){col=[0.55,0.34,0.02];rough=0.3;}
+ return new THREE.ShaderMaterial({vertexShader:VS,fragmentShader:FS,side:THREE.DoubleSide,
+  uniforms:{...U,uCol:{value:new THREE.Vector3(...col)},uEmit:{value:new THREE.Vector3(...(m.emit||[0,0,0]))},uRough:{value:rough},uMetal:{value:metal},uKind:{value:kind},uLEN:{value:len}}});
+}
+const scene=new THREE.Scene(), train=new THREE.Group(); scene.add(train);
+let tailSum=new THREE.Vector3(),tailN=0; const ylim=meta.frames[0].off;
+for(const me of meta.meshes){
+ const pos=new THREE.BufferAttribute(arr(me.pos),3), I=arr(me.inst);
+ const bins={};
+ for(let i=0;i<me.n;i++){const r=I.subarray(i*17,i*17+17); const k=(r[16]>0.5?'t':'s')+Math.floor(r[7]/28);(bins[k]||=[]).push(r);}
+ for(const [name,start,count] of me.groups){
+  const mat=material(name,name==='paint20'?8.178:12.192);
+  for(const [k,rows] of Object.entries(bins)){
+   const g=new THREE.BufferGeometry(); g.setAttribute('position',pos); g.setDrawRange(start,count);
+   const col=new Float32Array(rows.length*4); const im=new THREE.InstancedMesh(g,mat,rows.length);
+   const box=new THREE.Box3().setFromArray(pos.array.subarray(start*3,(start+count)*3)), all=new THREE.Box3();
+   rows.forEach((r,i)=>{const M=new THREE.Matrix4().set(r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9],r[10],r[11],0,0,0,1);
+    im.setMatrixAt(i,M); col.set(r.subarray(12,16),i*4); all.union(box.clone().applyMatrix4(M));
+    if(name==='tailred'){const c=box.getCenter(new THREE.Vector3()).applyMatrix4(M); if(r[16]>0.5){tailSum.add(c);tailN++;}}});
+   g.setAttribute('iCol',new THREE.InstancedBufferAttribute(col,4));
+   im.boundingSphere=all.getBoundingSphere(new THREE.Sphere());
+   (k[0]==='t'?train:scene).add(im);
+  }
+ }
+}
+const tail0=tailN?tailSum.divideScalar(tailN):new THREE.Vector3(0,30,1.6);
+const trainY0=Math.min(tail0.y,1e9);
+/* sky */
+const skyMat=new THREE.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{...U,uInv:{value:new THREE.Matrix4()},uW:{value:new THREE.Matrix4()}},
+ vertexShader:'uniform mat4 uInv,uW; varying vec3 vD; void main(){gl_Position=vec4(position.xy,0.0,1.0); vec4 v=uInv*vec4(position.xy,1.0,1.0); vD=mat3(uW)*(v.xyz/v.w);}',
+ fragmentShader:`varying vec3 vD; ${COMMON} void main(){vec3 d=normalize(vD);
+  vec3 c=mix(vec3(0.040,0.026,0.015),vec3(0.008,0.007,0.008),smoothstep(0.0,0.55,d.z))*0.8;
+  gl_FragColor=vec4(c+air(cameraPosition,d,220.0),1.0);}`});
+const tri=new THREE.BufferGeometry(); tri.setAttribute('position',new THREE.Float32BufferAttribute([-1,-1,0,3,-1,0,-1,3,0],3));
+const sky=new THREE.Scene(); const sm=new THREE.Mesh(tri,skyMat); sm.frustumCulled=false; sky.add(sm);
+/* rain: quads in camera space, exported from the repo's own rain code */
+const rainScene=new THREE.Scene(); const rainGeo=new THREE.BufferGeometry();
+const rain=new THREE.Mesh(rainGeo,new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,
+ vertexShader:'attribute float al; attribute vec2 q; varying float a; varying vec2 u; void main(){a=al;u=q;gl_Position=projectionMatrix*viewMatrix*modelMatrix*vec4(position,1.0);}',
+ fragmentShader:'varying float a; varying vec2 u; void main(){float h=4.0*u.x*(1.0-u.x), v=pow(max(4.0*u.y*(1.0-u.y),1e-4),0.3); gl_FragColor=vec4(vec3(0.55,0.44,0.32),h*v*min(a*1.15,0.45));}'}));
+rain.frustumCulled=false; rain.matrixAutoUpdate=false; rainScene.add(rain);
+const cam=new THREE.PerspectiveCamera(84,W/H,0.05,900); cam.matrixAutoUpdate=false; cam.matrixWorldAutoUpdate=false;
+const rt=(w,h,o={})=>new THREE.WebGLRenderTarget(w,h,{type:THREE.HalfFloatType,...o});
+const sub=rt(W,H), refl=rt(W/2,H/2,{generateMipmaps:true,minFilter:THREE.LinearMipmapLinearFilter});
+const acc=new THREE.WebGLRenderTarget(W,H,{type:THREE.FloatType,depthBuffer:false});
+const addMat=new THREE.ShaderMaterial({uniforms:{t:{value:sub.texture},k:{value:1}},blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneFactor,depthTest:false,depthWrite:false,
+ vertexShader:'varying vec2 u; void main(){u=position.xy*0.5+0.5;gl_Position=vec4(position.xy,0.0,1.0);}',
+ fragmentShader:'uniform sampler2D t; uniform float k; varying vec2 u; void main(){gl_FragColor=texture2D(t,u)*k;}'});
+const addScene=new THREE.Scene(); const am=new THREE.Mesh(tri,addMat); am.frustumCulled=false; addScene.add(am);
+U.uRefl.value=refl.texture;
+const mirrorM=new THREE.Matrix4().makeScale(1,1,-1);
+function setCam(M){cam.matrixWorld.copy(M);cam.matrixWorldInverse.copy(M).invert();
+ skyMat.uniforms.uW.value.copy(M);}
+const halton=(i,b)=>{let f=1,r=0;while(i>0){f/=b;r+=f*(i%b);i=Math.floor(i/b)}return r};
+window.render=(n,N)=>{
+ const F=meta.frames, a=F[Math.max(0,n-1)], f=F[n], b=F[Math.min(F.length-1,n+1)];
+ const mid=new THREE.Vector3(...f.p); const ahead=mid.clone().add(new THREE.Vector3(0,28,3));
+ const L=meta.lights.map(l=>({l,d:ahead.distanceTo(new THREE.Vector3(...l.p))})).sort((x,y)=>x.d-y.d).slice(0,NL);
+ L.forEach(({l},i)=>{U.uLP.value[i].set(...l.p);U.uLD.value[i].set(...l.d);U.uLC.value[i].set(...l.c).multiplyScalar(l.e);
+  U.uLK.value[i].set(Math.cos(l.a),Math.cos(l.a*(1-l.blend))+1e-4);});
+ U.uTime.value=n/30;
+ const rp=arr(f.rain), ra=arr(f.al); const q=new Float32Array(ra.length*2), idx=new Uint32Array(ra.length/4*6);
+ for(let k=0;k<ra.length/4;k++){q.set([0,0,1,0,1,1,0,1],k*8); idx.set([0,1,2,0,2,3].map(v=>v+4*k),k*6);}
+ rainGeo.dispose(); rainGeo.setAttribute('position',new THREE.BufferAttribute(rp,3)); rainGeo.setAttribute('al',new THREE.BufferAttribute(ra,1));
+ rainGeo.setAttribute('q',new THREE.BufferAttribute(q,2)); rainGeo.setIndex(new THREE.BufferAttribute(idx,1));
+ R.setRenderTarget(acc); R.setClearColor(0,0); R.clear(); addMat.uniforms.k.value=1/N;
+ for(let i=0;i<N;i++){
+  const s=((i+0.5)/N-0.5)*0.45, o=s<0?a:b, u=Math.abs(s);
+  const p=new THREE.Vector3(...f.p).lerp(new THREE.Vector3(...o.p),u);
+  const qt=new THREE.Quaternion(...f.q).slerp(new THREE.Quaternion(...o.q),u);
+  const offs=f.off+s*(15/30);
+  train.position.y=offs-ylim; train.updateMatrixWorld(true);
+  U.uTail.value.copy(tail0); U.uTail.value.y+=offs-ylim; U.uTail.value.y-=0.35;
+  U.uTrain.value=U.uTail.value.y;
+  cam.setViewOffset(W,H,halton(i+1,2)-0.5,halton(i+1,3)-0.5,W,H); cam.updateProjectionMatrix();
+  skyMat.uniforms.uInv.value.copy(cam.projectionMatrixInverse);
+  const M=new THREE.Matrix4().compose(p,qt,new THREE.Vector3(1,1,1));
+  if(i%2===0){ /* what the wet ground mirrors */
+   U.uMirror.value=1; setCam(mirrorM.clone().multiply(M)); cam.position.setFromMatrixPosition(cam.matrixWorld);
+   U.uRefl.value=null; R.setRenderTarget(refl); R.clear(); R.render(sky,cam); R.render(scene,cam); U.uRefl.value=refl.texture;
+  }
+  U.uMirror.value=0; setCam(M);
+  R.setRenderTarget(sub); R.clear(); R.render(sky,cam); R.render(scene,cam);
+  rain.matrix.copy(M); rain.matrixWorld.copy(M); R.render(rainScene,cam);
+  R.setRenderTarget(acc); R.render(addScene,cam);
+ }
+ const px=new Float32Array(W*H*4); R.readRenderTargetPixels(acc,0,0,W,H,px);
+ const out=new Float32Array(W*H*3);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const s=((H-1-y)*W+x)*4,d=(y*W+x)*3;out[d]=px[s];out[d+1]=px[s+1];out[d+2]=px[s+2];}
+ const u8=new Uint8Array(out.buffer); let str=''; for(let i=0;i<u8.length;i+=32768)str+=String.fromCharCode(...u8.subarray(i,i+32768));
+ return btoa(str);
+};
+window.ready=true;
+</script>
